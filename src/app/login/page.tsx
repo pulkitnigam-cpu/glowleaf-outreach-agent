@@ -1,10 +1,14 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { LoginForm } from "./LoginForm";
 import { Logo } from "@/components/Logo";
+import { authRequired } from "@/lib/session";
 
 export const metadata = { title: "Sign in | Glowleaf Outreach" };
+export const dynamic = "force-dynamic";
 
 export default function LoginPage() {
+  if (!authRequired()) redirect("/upload");
   return (
     <main className="grid min-h-dvh lg:grid-cols-2">
       <div className="flex flex-col justify-between px-6 py-8 sm:px-12">

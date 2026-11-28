@@ -57,6 +57,8 @@ Fixture mode tests the deterministic engine, gate, timers and summary exactly. L
    - **cron-job.org** (every minute, more punctual than Actions): call `https://<your-app>/api/tick?secret=<CRON_SECRET>`.
    - **Vercel Pro**: change the schedule in `vercel.json` to `* * * * *`.
 
+**Login.** Setting `UPLOAD_PASSWORD` puts the upload page, campaign pages, `/api/upload`, `/api/simulate` and `/api/campaigns` behind a password. Leaving it empty makes them open to anyone, which is how the demo deployment runs. With `DRY_RUN=false`, an open site would let anyone send emails, so set a password before going live. `/api/tick` always needs `CRON_SECRET`.
+
 **Classifier provider.** Set `GEMINI_API_KEY` to call the Gemini API directly. Alternatively, set `OPENROUTER_API_KEY` (and optionally `OPENROUTER_MODEL`, default `google/gemini-3.7-flash`) to call Gemini through OpenRouter, restricted to Google-run providers. OpenRouter wins if both are set.
 
 ## How the guardrails are enforced

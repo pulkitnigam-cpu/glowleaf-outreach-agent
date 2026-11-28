@@ -14,8 +14,12 @@ export function safeEqual(a: string, b: string) {
   return r === 0;
 }
 
+/** The login is optional: with no UPLOAD_PASSWORD set, every page is open. */
+export const authRequired = () => Boolean(process.env.UPLOAD_PASSWORD);
+
 export async function isAuthed(cookieValue: string | undefined): Promise<boolean> {
   const pw = process.env.UPLOAD_PASSWORD;
-  if (!pw || !cookieValue) return false;
+  if (!pw) return true;
+  if (!cookieValue) return false;
   return safeEqual(cookieValue, await sessionToken(pw));
 }
