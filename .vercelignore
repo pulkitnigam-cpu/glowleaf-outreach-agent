@@ -1,0 +1,6 @@
+.env*
+!.env.example
+.pglite
+samples
+input
+.claude
