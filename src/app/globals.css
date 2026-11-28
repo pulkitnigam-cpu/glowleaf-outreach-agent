@@ -1,0 +1,139 @@
+@import "tailwindcss";
+
+/* Glowleaf outreach — "botanical lab" tokens.
+   Paper is a cool sage-white, ink is bottle green; lime "pollen" is a highlighter, used only on agreed fees. */
+@theme {
+  --color-paper: #f3f6f1;
+  --color-paper-2: #e9efe8;
+  --color-card: #ffffff;
+  --color-ink: #10261e;
+  --color-ink-2: #3d5249;
+  --color-ink-3: #6b7d74;
+  --color-line: #d5e0d7;
+  --color-line-2: #e3ebe4;
+  --color-leaf: #2e6a4f;
+  --color-leaf-2: #24563f;
+  --color-leaf-soft: #dcebe1;
+  --color-pollen: #d6f06a;
+  --color-pollen-soft: #eef8c4;
+
+  --color-st-confirmed: #2e6a4f;
+  --color-st-confirmed-bg: #dcebe1;
+  --color-st-declined: #9c3b4c;
+  --color-st-declined-bg: #f4e1e4;
+  --color-st-escalated: #9a6210;
+  --color-st-escalated-bg: #f6e9cf;
+  --color-st-noresp: #5f6f68;
+  --color-st-noresp-bg: #e6ebe7;
+  --color-st-open: #2f5f78;
+  --color-st-open-bg: #dde9ef;
+
+  --font-display: var(--font-bricolage), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+:root {
+  color-scheme: light;
+}
+
+html {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+html,
+body {
+  overflow-x: clip;
+}
+
+body {
+  background: var(--color-paper);
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11";
+}
+
+::selection {
+  background: var(--color-pollen);
+  color: var(--color-ink);
+}
+
+.font-display {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  letter-spacing: -0.025em;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The pollen highlighter: a hand-laid marker stroke behind agreed fees. */
+.highlight {
+  background-image: linear-gradient(100deg, transparent 0.2em, var(--color-pollen) 0.25em, var(--color-pollen) calc(100% - 0.25em), transparent calc(100% - 0.2em));
+  background-size: 100% 0.62em;
+  background-position: 0 78%;
+  background-repeat: no-repeat;
+  padding: 0 0.12em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-leaf);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+/* Fee bench range input */
+.bench-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 44px;
+  background: transparent;
+  cursor: grab;
+  position: relative;
+  z-index: 2;
+}
+.bench-range:active { cursor: grabbing; }
+.bench-range::-webkit-slider-runnable-track { height: 44px; background: transparent; }
+.bench-range::-moz-range-track { height: 44px; background: transparent; }
+.bench-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px; height: 28px; margin-top: 8px; border-radius: 999px;
+  background: var(--color-ink); border: 4px solid var(--color-card);
+  box-shadow: 0 0 0 1px var(--color-ink), 0 6px 16px -4px rgb(16 38 30 / 0.45);
+  transition: transform 160ms var(--ease-spring);
+}
+.bench-range::-moz-range-thumb {
+  width: 22px; height: 22px; border-radius: 999px;
+  background: var(--color-ink); border: 4px solid var(--color-card);
+  box-shadow: 0 0 0 1px var(--color-ink), 0 6px 16px -4px rgb(16 38 30 / 0.45);
+}
+.bench-range:active::-webkit-slider-thumb { transform: scale(1.15); }
+.bench-range:focus-visible { outline: none; }
+.bench-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--color-pollen), 0 0 0 5px var(--color-ink); }
+
+/* Hatched "above max" zone */
+.hatch {
+  background-image: repeating-linear-gradient(-45deg, rgb(156 59 76 / 0.16) 0 2px, transparent 2px 7px);
+}
+
+/* Marquee-free paper grain: a very soft dot field used once, behind the hero bench. */
+.dotfield {
+  background-image: radial-gradient(rgb(46 106 79 / 0.16) 1px, transparent 1.2px);
+  background-size: 18px 18px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

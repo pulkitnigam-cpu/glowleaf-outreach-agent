@@ -1,0 +1,90 @@
+-- Glowleaf Creator Outreach Agent — schema (spec §4)
+-- Idempotent: safe to run more than once.
+-- Additions beyond §4 (implementation detail, no new behaviour):
+--   invites.row_order            keeps file order for the summary
+--   invites.evidence_message_id  inbound message that proves a CONFIRMED deal (§5 fee rules)
+--   messages.message_id_header   RFC Message-ID, used for In-Reply-To / References threading
+--   messages.received_at         provider timestamp, used for "act on the latest reply only"
+--   messages.handled             whether an inbound message has been processed
+--   messages.to_addresses        recipients, for audit
+-- Campaign-level emails (summary, upload failed) use invite_id = '' so the idempotency key still works.
+
+create table if not exists campaigns (
+  id uuid primary key default gen_random_uuid(),
+  file_name text,
+  uploaded_at timestamptz not null default now(),
+  status text not null check (status in ('INVALID','ACTIVE','DONE')),
+  manager_emails text[] not null default '{}',
+  summary_sent boolean not null default false
+);
+
+create table if not exists creators (
+  campaign_id uuid not null references campaigns(id) on delete cascade,
+  creator_id text not null,
+  name text not null,
+  email text not null,
+  niche text,
+  standard_fee int not null,
+  max_fee int not null,
+  primary key (campaign_id, creator_id)
+);
+
+create table if not exists opt_outs (
+  email text primary key,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists invites (
+  campaign_id uuid not null references campaigns(id) on delete cascade,
+  invite_id text not null,
+  creator_id text not null,
+  campaign_name text not null,
+  deliverables text not null,
+  post_deadline date not null,
+  manager_email text not null,
+  reply_token text not null unique,
+  state text not null check (state in ('OFFERED','AWAITING_CONFIRM','COUNTERED','CLARIFYING','REMINDED','CONFIRMED','DECLINED','ESCALATED','NO_RESPONSE')),
+  last_offer int,
+  final_fee int,
+  counter_used boolean not null default false,
+  clarify_used boolean not null default false,
+  reminder_used boolean not null default false,
+  last_outbound_at timestamptz,
+  last_thread_message_id text,
+  escalation_reason text,
+  evidence_message_id text,
+  row_order int not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (campaign_id, invite_id)
+);
+
+create table if not exists messages (
+  id uuid primary key default gen_random_uuid(),
+  campaign_id uuid not null,
+  invite_id text not null default '',
+  direction text not null check (direction in ('in','out')),
+  email_type text not null,
+  round int not null default 1,
+  provider_message_id text unique,
+  message_id_header text,
+  to_addresses text[],
+  subject text,
+  body text,
+  received_at timestamptz,
+  handled boolean not null default false,
+  created_at timestamptz not null default now(),
+  unique (campaign_id, invite_id, email_type, round)
+);
+
+create table if not exists events (
+  id uuid primary key default gen_random_uuid(),
+  campaign_id uuid,
+  invite_id text,
+  kind text not null,
+  payload jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists events_campaign_idx on events (campaign_id, created_at);
+create index if not exists messages_campaign_idx on messages (campaign_id, invite_id, created_at);
+create index if not exists messages_header_idx on messages (message_id_header);
