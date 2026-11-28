@@ -51,7 +51,13 @@ Fixture mode tests the deterministic engine, gate, timers and summary exactly. L
 2. **Resend receiving.** Enable receiving on a domain or subdomain (this is `INBOUND_DOMAIN`). Add a webhook for `email.received` → `https://<your-app>/api/inbound` and copy its signing secret into `RESEND_WEBHOOK_SECRET`.
 3. **Neon.** Create a project, put the pooled connection string in `DATABASE_URL`, run `npm run db:migrate`.
 4. **Gemini.** Create an API key → `GEMINI_API_KEY`. Set `GEMINI_MODEL` to the current Flash model.
-5. **Vercel.** Import the repo, add every variable from `.env.example`, set `DRY_RUN=false`. `vercel.json` schedules `/api/tick` every minute; Vercel sends `Authorization: Bearer $CRON_SECRET` automatically. If your plan can't run cron every minute, point cron-job.org at `https://<your-app>/api/tick?secret=<CRON_SECRET>` every 1–5 minutes.
+5. **Vercel.** Import the repo and add every variable from `.env.example`. Keep `DRY_RUN=true` until steps 1–2 are done, then set it to `false`.
+6. **Timers every 1–5 minutes.** Vercel Hobby only allows a daily cron, so `vercel.json` runs `/api/tick` once a day as a safety net. For the real schedule, use one of these:
+   - **GitHub Actions** (`.github/workflows/tick.yml`, every 5 minutes): add repository secrets `TICK_URL` = `https://<your-app>/api/tick` and `CRON_SECRET`. Pushing this file needs `gh auth refresh -s workflow`.
+   - **cron-job.org** (every minute, more punctual than Actions): call `https://<your-app>/api/tick?secret=<CRON_SECRET>`.
+   - **Vercel Pro**: change the schedule in `vercel.json` to `* * * * *`.
+
+**Classifier provider.** Set `GEMINI_API_KEY` to call the Gemini API directly. Alternatively, set `OPENROUTER_API_KEY` (and optionally `OPENROUTER_MODEL`, default `google/gemini-3.7-flash`) to call Gemini through OpenRouter, restricted to Google-run providers. OpenRouter wins if both are set.
 
 ## How the guardrails are enforced
 

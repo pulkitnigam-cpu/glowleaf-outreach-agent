@@ -10,3 +10,6 @@ next-env.d.ts
 .vercel
 .claude/
 samples/*.local.xlsx
+
+.vercel
+.env*
