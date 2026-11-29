@@ -3,6 +3,7 @@
 import { tx } from "./db";
 import { logEvent } from "./audit";
 import { gate, type OutboxRow } from "./mailer";
+import { looseMoney } from "./money";
 import { cancelPending, loadInviteForUpdate, setInvite, type Snapshot } from "./engine";
 import { releaseOne } from "./tick";
 import type { CampaignRow, FinalState } from "./types";
@@ -28,6 +29,12 @@ export async function editOutbox(id: string, body: string, now = new Date()): Pr
     const l = await lockItem(db, id);
     if (!l) return { ok: false, error: "Email not found" };
     if (l.item.status !== "PENDING") return { ok: false, error: "This email has already left the queue" };
+    // An edit may not bring in any figure that wasn't in the original email, ₹ sign or not.
+    const allowed = new Set(looseMoney(l.item.body));
+    const added = looseMoney(text).filter((n) => !allowed.has(n));
+    if (added.length) {
+      return { ok: false, error: `Edits can change wording only, not figures (${added.map((n) => n.toLocaleString("en-IN")).join(", ")} isn't in the original). Use an override to change the fee.` };
+    }
     const g = await gate(db, {
       campaignId: l.item.campaign_id, inviteId: l.item.invite_id, type: l.item.email_type,
       to: l.item.to_addresses, subject: l.item.subject, body: text,

@@ -296,12 +296,14 @@ async function runH() {
   const id3 = (await queuedId(2, "agree_confirm"))!;
   const badEdit = await editOutbox(id3, "₹13,000 works for us. Reply yes.", tv(8));
   const overMax = await editOutbox(id3, "₹14,000 works for us. Reply yes.", tv(8));
+  const bare = await editOutbox(id3, "13,000 works for us. Reply yes.", tv(8));
+  const kForm = await editOutbox(id3, "We can do 13k. Reply yes.", tv(8));
   const goodText = "Lovely, ₹12,000 works for us. Reply yes and we're set.";
   const goodEdit = await editOutbox(id3, goodText, tv(8));
   await runTick(tv(12));
   const sent3 = await sentOf(2, "agree_confirm");
-  record("H3", "Manager edits change wording only; ₹ must stay at the approved figure", !badEdit.ok && !overMax.ok && goodEdit.ok && sent3[0]?.body === goodText
-    ? [] : [`bad edit ok=${badEdit.ok}, over-max ok=${overMax.ok}, good ok=${goodEdit.ok}, sent="${sent3[0]?.body}"`]);
+  record("H3", "Manager edits change wording only; ₹ must stay at the approved figure", !badEdit.ok && !overMax.ok && !bare.ok && !kForm.ok && goodEdit.ok && sent3[0]?.body === goodText
+    ? [] : [`bad edit ok=${badEdit.ok}, over-max ok=${overMax.ok}, no-₹ ok=${bare.ok}, 13k ok=${kForm.ok}, good ok=${goodEdit.ok}, sent="${sent3[0]?.body}"`]);
 
   // H4: send now skips the wait.
   await say(3, 7, "Yes, I'm in!", cls({ intent: "accept" }));
