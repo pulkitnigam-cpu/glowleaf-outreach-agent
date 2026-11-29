@@ -1,14 +1,16 @@
 // The single send gate (spec §7). Every outgoing email goes through sendEmail().
 // The gate re-derives every check from the database — it does not trust its caller.
+// Creator emails are not sent at once: they wait in the outbox (veto queue) for VETO_MIN minutes,
+// and the gate runs again when they are released (releaseOutboxItem).
 import { randomUUID } from "node:crypto";
 import { Resend } from "resend";
 import type { Db } from "./db";
 import { env } from "./env";
-import { logEvent } from "./audit";
+import { logEvent, type Actor } from "./audit";
 import { creatorSubject, escalationSubject, SUMMARY_SUBJECT, UPLOAD_FAILED_SUBJECT } from "./templates";
 import { isFinal, type CampaignRow, type CreatorRow, type EmailType, type InviteRow } from "./types";
 
-const CREATOR_TYPES = new Set<EmailType>([
+export const CREATOR_TYPES = new Set<EmailType>([
   "offer", "agree_confirm", "counter", "confirmation", "clarification",
   "reminder", "answer", "decline_above_max", "close", "holding",
 ]);
@@ -33,10 +35,13 @@ export interface SendSpec {
   body: string;
   /** Creator text quoted inside an escalation. Excluded from the ₹ check — it's their words, not our offer. */
   quoted?: string | null;
+  /** Invite fields before the decision that produced this email (veto-queue undo). */
+  snapshot?: Record<string, unknown> | null;
 }
 
 export type SendResult =
   | { ok: true; providerId: string; messageIdHeader: string }
+  | { ok: true; queued: true; outboxId: string }
   | { ok: false; blocked: string }
   | { ok: false; failed: string };
 
@@ -45,7 +50,11 @@ import { moneyAmounts } from "./money";
 
 const lower = (s: string) => s.trim().toLowerCase();
 
-async function gate(db: Db, s: SendSpec): Promise<{ block?: string; round: number; invite?: InviteRow; creator?: CreatorRow }> {
+/**
+ * The gate. `releasing` is the outbox row being released (it doesn't count against itself);
+ * queued-but-unsent emails count towards the step limits and idempotency like sent ones.
+ */
+export async function gate(db: Db, s: SendSpec, releasing: string | null = null): Promise<{ block?: string; round: number; invite?: InviteRow; creator?: CreatorRow }> {
   const [campaign] = await db.query<CampaignRow>("select * from campaigns where id = $1", [s.campaignId]);
   if (!campaign) return { block: "G0 unknown campaign", round: 1 };
   const to = s.to.map(lower);
@@ -94,7 +103,11 @@ async function gate(db: Db, s: SendSpec): Promise<{ block?: string; round: numbe
     "select email_type, count(*)::text as n from messages where campaign_id=$1 and invite_id=$2 and direction='out' group by email_type",
     [s.campaignId, s.inviteId],
   );
-  const sent = (t: string) => Number(prior.find((p) => p.email_type === t)?.n ?? 0);
+  const queued = await db.query<{ email_type: string; n: string }>(
+    "select email_type, count(*)::text as n from outbox where campaign_id=$1 and invite_id=$2 and status='PENDING' and ($3::uuid is null or id <> $3::uuid) group by email_type",
+    [s.campaignId, s.inviteId, releasing],
+  );
+  const sent = (t: string) => Number(prior.find((p) => p.email_type === t)?.n ?? 0) + Number(queued.find((p) => p.email_type === t)?.n ?? 0);
 
   // 5. Invite not final — except the single closing email of the transition into that state.
   if (isFinal(invite.state)) {
@@ -110,7 +123,7 @@ async function gate(db: Db, s: SendSpec): Promise<{ block?: string; round: numbe
   if (ONCE_PER_INVITE.has(s.type) && sent(s.type) > 0) {
     return { block: ["counter", "clarification", "reminder"].includes(s.type) ? "G6 step limit reached" : "G7 already sent", round: 1 };
   }
-  const round = ONCE_PER_INVITE.has(s.type) ? 1 : sent(s.type) + 1;
+  const round = ONCE_PER_INVITE.has(s.type) ? 1 : Number(prior.find((p) => p.email_type === s.type)?.n ?? 0) + 1;
 
   // 8 + 9. Every ₹ amount equals the approved figure for this email; max fee only where it is that figure.
   let approved: number | null;
@@ -167,15 +180,52 @@ async function transport(msg: {
 
 export const replyAddress = (token: string) => `reply+${token}@${env.inboundDomain}`;
 
-/** Send one email through the gate. Must be called inside the transaction that holds the invite lock. */
-export async function sendEmail(db: Db, s: SendSpec, now: Date = new Date()): Promise<SendResult> {
+/**
+ * Send one email through the gate. Must be called inside the transaction that holds the invite lock.
+ * Creator emails are queued in the outbox for VETO_MIN minutes; manager emails go immediately.
+ */
+export async function sendEmail(db: Db, s: SendSpec, now: Date = new Date(), actor: Actor = "system"): Promise<SendResult> {
   const g = await gate(db, s);
   const where = { type: s.type, to: s.to, subject: s.subject };
   if (g.block) {
-    await logEvent(db, s.campaignId, s.inviteId, "email_blocked", { ...where, rule: g.block, body: s.body });
+    await logEvent(db, s.campaignId, s.inviteId, "email_blocked", { ...where, rule: g.block, body: s.body }, actor);
     return { ok: false, blocked: g.block };
   }
+  if (CREATOR_TYPES.has(s.type) && s.inviteId) {
+    const sendAfter = new Date(now.getTime() + env.vetoMin * 60000);
+    const [row] = await db.query<{ id: string }>(
+      `insert into outbox (campaign_id, invite_id, email_type, to_addresses, subject, body, send_after, snapshot, created_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+      [s.campaignId, s.inviteId, s.type, s.to, s.subject, s.body, sendAfter.toISOString(), s.snapshot ? JSON.stringify(s.snapshot) : null, now.toISOString()],
+    );
+    await logEvent(db, s.campaignId, s.inviteId, "email_queued", { ...where, outboxId: row.id, sendAfter: sendAfter.toISOString(), body: s.body }, actor);
+    return { ok: true, queued: true, outboxId: row.id };
+  }
+  return deliver(db, s, g, now, actor);
+}
 
+export interface OutboxRow {
+  id: string; campaign_id: string; invite_id: string; email_type: EmailType; to_addresses: string[]; subject: string; body: string;
+  status: string; send_after: string | Date; snapshot: Record<string, unknown> | null; edited: boolean; created_at: string | Date;
+}
+
+/** Release one queued creator email: gate again (state may have changed), then send. Caller holds the invite lock. */
+export async function releaseOutboxItem(db: Db, item: OutboxRow, now: Date, actor: Actor = "system"): Promise<SendResult> {
+  const s: SendSpec = { campaignId: item.campaign_id, inviteId: item.invite_id, type: item.email_type, to: item.to_addresses, subject: item.subject, body: item.body };
+  const g = await gate(db, s, item.id);
+  if (g.block) {
+    await db.query("update outbox set status='BLOCKED', status_note=$2, released_at=$3 where id=$1", [item.id, g.block, now.toISOString()]);
+    await logEvent(db, s.campaignId, s.inviteId, "email_blocked", { type: s.type, to: s.to, subject: s.subject, rule: g.block, body: s.body, outboxId: item.id }, actor);
+    return { ok: false, blocked: g.block };
+  }
+  const res = await deliver(db, s, g, now, actor);
+  await db.query("update outbox set status=$2, status_note=$3, released_at=$4 where id=$1",
+    [item.id, res.ok ? "SENT" : "FAILED", res.ok ? null : "failed" in res ? res.failed.slice(0, 300) : null, now.toISOString()]);
+  return res;
+}
+
+async function deliver(db: Db, s: SendSpec, g: Awaited<ReturnType<typeof gate>>, now: Date, actor: Actor): Promise<SendResult> {
+  const where = { type: s.type, to: s.to, subject: s.subject };
   const domain = (env.fromAddress.match(/@([^>\s]+)/)?.[1] ?? env.inboundDomain).trim();
   const messageIdHeader = `<${randomUUID()}@${domain}>`;
   const headers: Record<string, string> = { "Message-ID": messageIdHeader };
@@ -192,7 +242,7 @@ export async function sendEmail(db: Db, s: SendSpec, now: Date = new Date()): Pr
   try {
     providerId = await transport({ to: s.to, subject: s.subject, text: s.body, replyTo, headers });
   } catch (e) {
-    await logEvent(db, s.campaignId, s.inviteId, "email_failed", { ...where, error: String(e) });
+    await logEvent(db, s.campaignId, s.inviteId, "email_failed", { ...where, error: String(e) }, actor);
     return { ok: false, failed: String(e) };
   }
 
@@ -207,6 +257,6 @@ export async function sendEmail(db: Db, s: SendSpec, now: Date = new Date()): Pr
       [s.campaignId, s.inviteId, now.toISOString(), messageIdHeader],
     );
   }
-  await logEvent(db, s.campaignId, s.inviteId, env.dryRun ? "email_out_dry_run" : "email_out", { ...where, round: g.round, providerId, body: s.body });
+  await logEvent(db, s.campaignId, s.inviteId, env.dryRun ? "email_out_dry_run" : "email_out", { ...where, round: g.round, providerId, body: s.body }, actor);
   return { ok: true, providerId, messageIdHeader };
 }

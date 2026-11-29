@@ -15,6 +15,7 @@ export const env = {
   get cronSecret() { return process.env.CRON_SECRET || ""; },
   get reminderAfterMin() { return num(process.env.REMINDER_AFTER_MIN, 30); },
   get noResponseAfterMin() { return num(process.env.NO_RESPONSE_AFTER_MIN, 30); },
+  get vetoMin() { return num(process.env.VETO_MIN, 5); },
   get hardCutoffMin() { return num(process.env.HARD_CUTOFF_MIN, 110); },
   get dryRun() { return (process.env.DRY_RUN || "false").toLowerCase() === "true"; },
 };

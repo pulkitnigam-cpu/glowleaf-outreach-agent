@@ -11,5 +11,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/upload", "/campaigns/:path*", "/api/upload", "/api/simulate", "/api/campaigns/:path*"],
+  matcher: ["/upload", "/campaigns/:path*", "/api/upload", "/api/simulate", "/api/campaigns/:path*", "/api/outbox", "/api/override"],
 };

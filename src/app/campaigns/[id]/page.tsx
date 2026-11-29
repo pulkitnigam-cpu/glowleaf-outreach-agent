@@ -13,7 +13,7 @@ export default async function CampaignPage({ params }: { params: Promise<{ id: s
   if (!detail) notFound();
   const initial = JSON.parse(JSON.stringify({
     ...detail,
-    config: { dryRun: env.dryRun, hardCutoffMin: env.hardCutoffMin, reminderAfterMin: env.reminderAfterMin, noResponseAfterMin: env.noResponseAfterMin },
+    config: { dryRun: env.dryRun, hardCutoffMin: env.hardCutoffMin, reminderAfterMin: env.reminderAfterMin, noResponseAfterMin: env.noResponseAfterMin, vetoMin: env.vetoMin },
   })) as Detail;
   return (
     <>

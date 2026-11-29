@@ -2,7 +2,7 @@
 import { q, tx, type Db } from "./db";
 import { logEvent } from "./audit";
 import { geminiClassifier, type Classifier } from "./classifier";
-import { applyDecision, decide, loadInviteForUpdate } from "./engine";
+import { applyDecision, cancelPending, decide, loadInviteForUpdate, pendingOutbox } from "./engine";
 import { env } from "./env";
 import { isFinal, type Classification } from "./types";
 
@@ -76,6 +76,18 @@ export async function routeInbound(e: InboundEmail): Promise<{ campaignId: strin
   return null;
 }
 
+/**
+ * Final and settled: a final state whose closing email has already gone out (or an escalation, which the
+ * manager has already been told about). A final state whose closing email is still in the veto queue is
+ * not settled yet: a newer reply can still replace that decision.
+ */
+async function isLockedFinal(db: Db, inv: { campaign_id: string; invite_id: string; state: string }) {
+  if (!isFinal(inv.state)) return false;
+  if (inv.state === "ESCALATED") return true;
+  const pending = await pendingOutbox(db, inv.campaign_id, inv.invite_id);
+  return pending.length === 0;
+}
+
 async function supersededBy(db: Db, campaignId: string, inviteId: string, receivedAt: Date, providerId: string) {
   const rows = await db.query(
     "select 1 from messages where campaign_id=$1 and invite_id=$2 and direction='in' and received_at > $3 and provider_message_id <> $4 limit 1",
@@ -119,7 +131,7 @@ export async function handleInbound(
       [campaignId, inviteId, Number(n) + 1, e.providerId, e.messageIdHeader ?? null, e.to, e.subject, e.text, e.receivedAt.toISOString(), now.toISOString()],
     );
     await logEvent(db, campaignId, inviteId, "inbound", { from: e.from, subject: e.subject, via: route.via, providerId: e.providerId, text: latestText });
-    if (isFinal(loaded.inv.state)) {
+    if (await isLockedFinal(db, loaded.inv)) {
       await db.query("update messages set handled=true where provider_message_id=$1", [e.providerId]);
       await logEvent(db, campaignId, inviteId, "decision", { rule: "R2", from: loaded.inv.state, to: loaded.inv.state, note: "reply after final state: logged only" });
       return { stop: "R2" as const, state: loaded.inv.state };
@@ -156,13 +168,18 @@ export async function handleInbound(
     const [msg] = await db.query<{ handled: boolean }>("select handled from messages where provider_message_id=$1", [e.providerId]);
     if (msg?.handled) return { rule: "R1", campaignId, inviteId, state: inv.state };
     await db.query("update messages set handled=true where provider_message_id=$1", [e.providerId]);
-    if (isFinal(inv.state)) {
+    if (await isLockedFinal(db, inv)) {
       await logEvent(db, campaignId, inviteId, "decision", { rule: "R2", from: inv.state, to: inv.state, note: "became final while classifying" });
       return { rule: "R2", campaignId, inviteId, state: inv.state };
     }
     if (await supersededBy(db, campaignId, inviteId, e.receivedAt, e.providerId)) {
       await logEvent(db, campaignId, inviteId, "inbound_superseded", { providerId: e.providerId });
       return { rule: "superseded", campaignId, inviteId, state: inv.state };
+    }
+    // Veto queue: a real reply (not an auto-reply) cancels anything still waiting to be sent and
+    // undoes those decisions, so the agent acts on the creator's latest words only.
+    if (!classification?.auto_reply) {
+      await cancelPending(db, inv, "superseded by a newer reply", true, now);
     }
     const d = decide(inv, cr, classification, latestText, e.providerId);
     if (e.messageIdHeader && d.rule !== "R3") {

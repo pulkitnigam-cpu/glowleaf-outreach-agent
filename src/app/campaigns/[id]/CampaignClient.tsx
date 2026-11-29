@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Segmented } from "@/components/FeeBench";
 import { StatePill, isOpenState, stateColor, stateLabel } from "@/components/StatePill";
 import { formatDeadline, rupees } from "@/lib/templates";
+import { OutboxItem, OutboxPanel, OverrideForm, outboxTypeLabel, type OutboxView } from "./HumanControls";
 
 export interface InviteView {
   invite_id: string; creator_id: string; campaign_name: string; deliverables: string; post_deadline: string; manager_email: string;
@@ -14,11 +15,11 @@ export interface InviteView {
   name: string; email: string; niche: string | null; standard_fee: number; max_fee: number;
 }
 interface MessageView { id: string; invite_id: string; direction: "in" | "out"; email_type: string; round: number; subject: string; body: string; to_addresses: string[]; created_at: string }
-interface EventView { id: string; invite_id: string | null; kind: string; payload: Record<string, any>; created_at: string }
+interface EventView { id: string; invite_id: string | null; kind: string; payload: Record<string, any>; actor: "system" | "manager"; created_at: string }
 export interface Detail {
   campaign: { id: string; file_name: string; uploaded_at: string; status: string; manager_emails: string[]; summary_sent: boolean };
-  invites: InviteView[]; messages: MessageView[]; events: EventView[];
-  config: { dryRun: boolean; hardCutoffMin: number; reminderAfterMin: number; noResponseAfterMin: number };
+  invites: InviteView[]; messages: MessageView[]; events: EventView[]; outbox: OutboxView[];
+  config: { dryRun: boolean; hardCutoffMin: number; reminderAfterMin: number; noResponseAfterMin: number; vetoMin: number };
 }
 
 const FINAL = ["CONFIRMED", "DECLINED", "ESCALATED", "NO_RESPONSE"];
@@ -76,6 +77,7 @@ export function CampaignClient({ id, initial }: { id: string; initial: Detail })
   const names = [...new Set(data.invites.map((i) => i.campaign_name))].join(", ");
   const summary = data.messages.find((m) => m.email_type === "summary");
   const open = data.invites.find((i) => i.invite_id === openId) ?? null;
+  const pending = (data.outbox ?? []).filter((o) => o.status === "PENDING");
 
   return (
     <main className="mx-auto max-w-[1240px] px-5 pb-28 pt-6 sm:px-8 sm:pt-10">
@@ -134,6 +136,9 @@ export function CampaignClient({ id, initial }: { id: string; initial: Detail })
         )}
       </AnimatePresence>
 
+      {/* Veto queue */}
+      <OutboxPanel items={pending} names={Object.fromEntries(data.invites.map((i) => [i.invite_id, i.name]))} vetoMin={data.config.vetoMin} onChanged={refresh} />
+
       {/* Controls */}
       <div className="mt-10 flex flex-wrap items-center justify-between gap-4">
         <div className="max-w-full overflow-x-auto">
@@ -169,7 +174,11 @@ export function CampaignClient({ id, initial }: { id: string; initial: Detail })
                     <span className="text-[0.9rem] font-medium tnum text-ink-2 md:text-ink">{i.invite_id}</span>
                     <span className="order-first col-span-2 min-w-0 md:order-none md:col-span-1">
                       <span className="block truncate font-medium">{i.name}</span>
-                      <span className="block truncate text-[0.85rem] text-ink-3">{i.niche || i.email}</span>
+                      <span className="block truncate text-[0.85rem] text-ink-3">
+                        {pending.some((p) => p.invite_id === i.invite_id)
+                          ? <span className="text-ink-2">{outboxTypeLabel(pending.find((p) => p.invite_id === i.invite_id)!.email_type)} waiting to send</span>
+                          : i.niche || i.email}
+                      </span>
                     </span>
                     <span className="justify-self-end md:justify-self-start"><StatePill state={i.state} /></span>
                     <span className="text-[0.95rem] tnum">
@@ -249,13 +258,13 @@ function RunTimers({ onDone }: { onDone: () => void }) {
   const [note, setNote] = useState<string | null>(null);
   return (
     <div className="relative">
-      <button disabled={busy} title="Runs reminders, no-response and the summary check now. On Vercel this runs every minute."
+      <button disabled={busy} title="Sends queued emails that are due, runs reminders, no-response and the summary check now."
         onClick={async () => {
           setBusy(true);
           const r = await fetch("/api/simulate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tick: true }) });
           const j = await r.json().catch(() => ({}));
           setBusy(false);
-          setNote(`${j.reminders ?? 0} reminders, ${(j.noResponse ?? 0) + (j.cutoff ?? 0)} closed`);
+          setNote(`${j.released ?? 0} sent, ${j.reminders ?? 0} reminders, ${(j.noResponse ?? 0) + (j.cutoff ?? 0)} closed`);
           setTimeout(() => setNote(null), 2400);
           onDone();
         }}
@@ -315,12 +324,16 @@ function InviteDrawer({ invite, data, onClose, onChanged }: { invite: InviteView
               {invite.escalation_reason && invite.state === "ESCALATED" && (
                 <p className="mt-3 rounded-lg bg-st-escalated-bg px-3 py-2 text-[0.88rem] text-st-escalated">Escalated: {invite.escalation_reason}</p>
               )}
+              <div className="mt-4 rounded-xl border border-line bg-card px-4 py-3">
+                <OverrideForm key={invite.invite_id} campaignId={data.campaign.id} inviteId={invite.invite_id} maxFee={invite.max_fee}
+                  currentState={invite.state} locked={data.campaign.summary_sent || data.campaign.status !== "ACTIVE"} onChanged={onChanged} />
+              </div>
               <div className="mt-5"><Segmented layoutKey="drawer" value={tab} onChange={setTab} options={[{ value: "thread", label: "Emails" }, { value: "audit", label: "Audit log" }]} /></div>
             </div>
             <div ref={bodyRef} className="flex-1 overflow-y-auto px-6 py-5" data-lenis-prevent>
               <AnimatePresence mode="wait" initial={false}>
                 {tab === "thread"
-                  ? <motion.div key="t" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 8 }} transition={{ duration: 0.18 }}><Thread invite={invite} data={data} /></motion.div>
+                  ? <motion.div key="t" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 8 }} transition={{ duration: 0.18 }}><Thread invite={invite} data={data} onChanged={onChanged} /></motion.div>
                   : <motion.div key="a" initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8 }} transition={{ duration: 0.18 }}><Audit invite={invite} data={data} /></motion.div>}
               </AnimatePresence>
             </div>
@@ -337,11 +350,19 @@ const TYPE_LABEL: Record<string, string> = {
   reminder: "Reminder", answer: "Answer", decline_above_max: "Decline", close: "Close", holding: "Holding note", escalation: "Escalation to manager", reply: "Reply",
 };
 
-function Thread({ invite, data }: { invite: InviteView; data: Detail }) {
+function Thread({ invite, data, onChanged }: { invite: InviteView; data: Detail; onChanged: () => void }) {
   const msgs = data.messages.filter((m) => m.invite_id === invite.invite_id);
-  if (!msgs.length) return <p className="text-ink-3">No emails yet.</p>;
+  const queued = (data.outbox ?? []).filter((o) => o.invite_id === invite.invite_id && o.status === "PENDING");
+  if (!msgs.length && !queued.length) return <p className="text-ink-3">No emails yet.</p>;
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
+      {queued.length > 0 && (
+        <div className="order-last space-y-2">
+          <AnimatePresence initial={false}>
+            {queued.map((o) => <OutboxItem key={o.id} item={o} vetoMin={data.config.vetoMin} onChanged={onChanged} compact />)}
+          </AnimatePresence>
+        </div>
+      )}
       {msgs.map((m) => {
         const mine = m.direction === "out";
         const manager = m.email_type === "escalation";
@@ -373,6 +394,7 @@ const stripQuotedView = (t: string) => t.split(/\n\s*On .{4,200}wrote:/)[0].spli
 const EVENT_LABEL: Record<string, string> = {
   inbound: "Reply received", classifier_output: "Classifier read the reply", decision: "Decision", email_out: "Email sent", email_out_dry_run: "Email recorded (dry run)",
   email_blocked: "Blocked by send check", email_failed: "Email failed", inbound_duplicate: "Duplicate ignored", inbound_superseded: "Older reply skipped",
+  email_queued: "Email queued", email_cancelled: "Email cancelled", email_edited: "Email reworded", override: "Outcome overridden", state_restored: "Decision undone",
 };
 
 function Audit({ invite, data }: { invite: InviteView; data: Detail }) {
@@ -385,6 +407,7 @@ function Audit({ invite, data }: { invite: InviteView; data: Detail }) {
           <p className="flex flex-wrap items-baseline gap-x-2 text-[0.9rem]">
             <span className="font-medium">{EVENT_LABEL[e.kind] ?? e.kind}</span>
             {e.kind === "decision" && <span className="rounded bg-ink px-1.5 py-0.5 text-[0.72rem] font-semibold text-paper tnum">{e.payload.rule}</span>}
+            {e.actor === "manager" && <span className="rounded bg-st-escalated-bg px-1.5 py-0.5 text-[0.72rem] font-semibold text-st-escalated">Manager</span>}
             <span className="text-[0.78rem] text-ink-3">{time(e.created_at)}</span>
           </p>
           <p className="mt-0.5 text-[0.84rem] text-ink-2">{eventDetail(e)}</p>
@@ -405,6 +428,11 @@ function eventDetail(e: EventView): string {
     case "inbound": return `"${String(p.text ?? "").slice(0, 140)}" (matched by ${p.via})`;
     case "email_out": case "email_out_dry_run": return `${TYPE_LABEL[p.type] ?? p.type} to ${(p.to ?? []).join(", ")}`;
     case "email_blocked": return `${TYPE_LABEL[p.type] ?? p.type}: ${p.rule}`;
+    case "email_queued": return `${TYPE_LABEL[p.type] ?? p.type} to ${(p.to ?? []).join(", ")}, sends at ${time(p.sendAfter)} unless you change it`;
+    case "email_cancelled": return `${TYPE_LABEL[p.type] ?? p.type}: ${p.reason}`;
+    case "email_edited": return `${TYPE_LABEL[p.type] ?? p.type} reworded before sending`;
+    case "state_restored": return `${stateLabel(p.from)} back to ${stateLabel(p.to)}: ${p.reason}`;
+    case "override": return `${stateLabel(p.from)} to ${stateLabel(p.to)}${p.fee ? ` at ${rupees(p.fee)}` : ""}. Reason: ${p.reason}`;
     default: return "";
   }
 }

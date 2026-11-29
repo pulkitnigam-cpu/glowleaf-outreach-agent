@@ -88,3 +88,32 @@ create table if not exists events (
 create index if not exists events_campaign_idx on events (campaign_id, created_at);
 create index if not exists messages_campaign_idx on messages (campaign_id, invite_id, created_at);
 create index if not exists messages_header_idx on messages (message_id_header);
+
+-- ---- Human-in-the-loop additions ----
+-- Who did it: 'system' (the agent) or 'manager' (a dashboard action).
+alter table events add column if not exists actor text not null default 'system';
+
+-- Veto queue: every creator email waits here for VETO_MIN minutes. The manager can edit the
+-- wording, cancel it, or send it now. The send gate runs when it is queued and again on release.
+-- snapshot = the invite's fields before the decision that queued it, so a cancel can undo that decision.
+create table if not exists outbox (
+  id uuid primary key default gen_random_uuid(),
+  campaign_id uuid not null references campaigns(id) on delete cascade,
+  invite_id text not null,
+  email_type text not null,
+  to_addresses text[] not null,
+  subject text not null,
+  body text not null,
+  status text not null default 'PENDING' check (status in ('PENDING','SENT','CANCELLED','BLOCKED','FAILED')),
+  send_after timestamptz not null,
+  snapshot jsonb,
+  edited boolean not null default false,
+  status_note text,
+  created_at timestamptz not null default now(),
+  released_at timestamptz
+);
+create index if not exists outbox_due_idx on outbox (status, send_after);
+create index if not exists outbox_invite_idx on outbox (campaign_id, invite_id, status);
+
+-- Events written in one transaction keep their real order (now() is fixed per transaction).
+alter table events alter column created_at set default clock_timestamp();

@@ -15,6 +15,8 @@ export interface Decision {
 }
 
 export const CONFIDENCE_MIN = 0.7;
+/** Minimum classifier confidence for a reply to create a deal (CONFIRMED). */
+export const CONFIRM_MIN = 0.85;
 
 export function quoteForManager(text: string) {
   const t = text.replace(/\s+/g, " ").trim().replace(/"/g, "'");
@@ -45,6 +47,11 @@ export function decide(inv: InviteRow, cr: CreatorRow, c: Classification | null,
   if (fee !== null && !(Number.isInteger(fee) && fee > 0)) { fee = null; intent = "unclear"; }
   if (c.confidence < CONFIDENCE_MIN) { intent = "unclear"; fee = null; }
   const lastOffer = inv.last_offer ?? cr.standard_fee;
+
+  // A deal needs an explicit yes read with confidence ≥ 0.85. A "yes" read with less certainty
+  // is treated as unclear: one clarification, then the usual rules.
+  const wouldConfirm = (intent === "accept" && (fee === null || fee === lastOffer)) || (intent !== "unclear" && fee !== null && fee <= cr.max_fee && c.commits);
+  if (wouldConfirm && c.confidence < CONFIRM_MIN) { intent = "unclear"; fee = null; }
 
   if (intent === "accept" && (fee === null || fee === lastOffer)) {
     return { rule: "R7", state: "CONFIRMED", set: { final_fee: lastOffer, evidence_message_id: inboundId }, creatorEmail: { type: "confirmation", vars: { fee: lastOffer } } };

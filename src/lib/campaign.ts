@@ -104,6 +104,8 @@ export async function getCampaignDetail(id: string) {
       where i.campaign_id=$1 order by i.row_order`, [id]);
   const messages = await q(
     "select id, invite_id, direction, email_type, round, subject, body, to_addresses, created_at from messages where campaign_id=$1 order by created_at, id", [id]);
-  const events = await q("select id, invite_id, kind, payload, created_at from events where campaign_id=$1 order by created_at, id", [id]);
-  return { campaign, invites, messages, events };
+  const events = await q("select id, invite_id, kind, payload, actor, created_at from events where campaign_id=$1 order by created_at, id", [id]);
+  const outbox = await q(
+    "select id, invite_id, email_type, to_addresses, subject, body, status, status_note, send_after, edited, created_at, released_at from outbox where campaign_id=$1 order by send_after, created_at", [id]);
+  return { campaign, invites, messages, events, outbox };
 }

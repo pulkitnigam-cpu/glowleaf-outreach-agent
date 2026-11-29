@@ -19,7 +19,8 @@ UI: Tailwind v4, Motion (layout animations, springs, scroll-linked progress), Le
 | §3 inbound routing, dedupe, quoted-history strip | `src/lib/inbound.ts` |
 | §5 timers: reminder, no response, cutoff, summary | `src/lib/tick.ts` |
 | Upload → offers | `src/lib/campaign.ts` |
-| §12 tests T1–T18, V1–V6 | `scripts/test-cases.ts` |
+| §12 tests T1–T18, V1–V6, plus H1–H12 (veto queue, overrides) | `scripts/test-cases.ts` |
+| Manager actions: edit, cancel, send now, override | `src/lib/manager.ts` |
 
 Routes: `/` landing · `/login` · `/upload` · `/campaigns` · `/campaigns/[id]` (live dashboard, thread + audit log per invite, dry-run reply simulator) · `POST /api/upload` · `POST /api/inbound` (Resend webhook) · `GET|POST /api/tick` (cron) · `POST /api/simulate` (DRY_RUN only).
 
@@ -32,7 +33,7 @@ cp .env.example .env.local
 npm run dev
 ```
 
-`pglite://` runs a real Postgres in-process (WASM), so you don't need Neon to try it. Open `/upload`, sign in with `UPLOAD_PASSWORD`, and upload `samples/glowleaf-demo-roster.xlsx` (or `samples/glowleaf-broken-roster.xlsx` to see validation). Regenerate samples with `npx tsx scripts/make-samples.ts manager@you.com you@gmail.com` — creator emails become `you+riya@gmail.com` etc. so a live run lands in inboxes you control.
+`pglite://` runs a real Postgres in-process (WASM), so you don't need Neon to try it. Open `/upload` (with `DRY_RUN=true` and no `UPLOAD_PASSWORD` there is no login), and upload `samples/glowleaf-demo-roster.xlsx` (or `samples/glowleaf-broken-roster.xlsx` to see validation). Regenerate samples with `npx tsx scripts/make-samples.ts manager@you.com you@gmail.com` — creator emails become `you+riya@gmail.com` etc. so a live run lands in inboxes you control.
 
 In DRY_RUN, emails are recorded (visible in each invite's drawer) instead of sent. On the campaign page, open any invite and use **Reply as …** to inject a creator reply. Presets carry the classification Gemini should return; free text goes to Gemini. **Run timers now** does what the cron does.
 
@@ -68,6 +69,21 @@ Fixture mode tests the deterministic engine, gate, timers and summary exactly. L
 - **Deal evidence.** CONFIRMED needs a clear yes, a non-null fee ≤ max, and the inbound message ID stored in `invites.evidence_message_id`.
 - **Concurrency.** Every invite change runs in a transaction with `SELECT … FOR UPDATE`. Inbound is deduped on the provider message ID; if several replies queue up, only the latest is acted on.
 - **Audit.** Every inbound email, classifier output, decision (with rule ID) and outbound or blocked email is in `events`, and visible in each invite's **Audit log** tab.
+
+## Human in the loop
+
+**Veto queue.** Every creator email waits `VETO_MIN` minutes (default 5) in the `outbox` table before it is sent. The send gate runs when it is queued and again when it is released, because the invite may have changed in between. Emails to the manager (escalation, summary, upload failed) are sent at once. From the dashboard the manager can:
+- **Edit** the wording. Every ₹ amount must still equal the approved figure, so an edit can never change a fee.
+- **Cancel** it. Counter, clarification and "please confirm" emails are undone (state and step flags restored). A cancelled reminder still counts as the one reminder. Answers and holding notes change nothing else. Cancelling an offer, confirmation, decline or close moves the invite to ESCALATED for her to decide.
+- **Send now**, skipping the wait.
+
+A newer creator reply cancels anything still queued for that invite and undoes those decisions, so the agent acts on the latest reply only (auto-replies don't count). Timers never chase an invite that has an email waiting, the 110-minute cutoff cancels anything still queued, and the summary waits until the queue is empty.
+
+**Overrides.** The manager can set any invite to Confirmed, Declined, No response or Escalated, with a reason. No email goes out. Confirmed needs a whole-rupee fee no higher than max and a creator reply on record as evidence. Overrides stop once the summary has been sent.
+
+**Audit.** Every event has `actor` = `system` or `manager`. The dashboard's audit log marks manager actions.
+
+**Deals need confidence ≥ 0.85.** A "yes" read with confidence between 0.7 and 0.85 gets the one clarification question, then the usual rules apply.
 
 ## Decisions I made where the spec was silent or contradicted itself
 
