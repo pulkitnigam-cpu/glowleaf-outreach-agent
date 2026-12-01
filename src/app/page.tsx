@@ -140,7 +140,7 @@ export default function Home() {
 
       <footer className="mx-auto flex max-w-[1240px] flex-col gap-4 px-5 py-10 text-[0.88rem] text-ink-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
         <div className="flex items-center gap-2.5"><LeafMark className="size-5" /> Glowleaf Outreach, Mumbai</div>
-        <p>Creators are contacted by email only. Fees are set by Glowleaf, never by the agent.</p>
+        <p>Creators are contacted by email only. Fees are set by Glowleaf, never by the agent. <a href="/privacy" className="underline decoration-line underline-offset-4 hover:text-ink">Privacy policy</a></p>
       </footer>
     </>
   );
