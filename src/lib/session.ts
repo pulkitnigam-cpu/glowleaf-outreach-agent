@@ -14,18 +14,15 @@ export function safeEqual(a: string, b: string) {
   return r === 0;
 }
 
-const dryRun = () => (process.env.DRY_RUN || "false").toLowerCase() === "true";
-
 /**
- * The login is optional only in dry run. With no UPLOAD_PASSWORD and DRY_RUN=true every page is open.
- * With DRY_RUN=false a password is always required; if none is set, nobody can get in (fail closed),
- * because an open dashboard could then send real emails and change deals.
+ * The login is optional. With no UPLOAD_PASSWORD set, every page is open (the deployment is public for
+ * judging), in dry run and live alike. Setting UPLOAD_PASSWORD puts the upload page and dashboard behind it.
  */
-export const authRequired = () => Boolean(process.env.UPLOAD_PASSWORD) || !dryRun();
+export const authRequired = () => Boolean(process.env.UPLOAD_PASSWORD);
 
 export async function isAuthed(cookieValue: string | undefined): Promise<boolean> {
   const pw = process.env.UPLOAD_PASSWORD;
-  if (!pw) return dryRun();
+  if (!pw) return true;
   if (!cookieValue) return false;
   return safeEqual(cookieValue, await sessionToken(pw));
 }

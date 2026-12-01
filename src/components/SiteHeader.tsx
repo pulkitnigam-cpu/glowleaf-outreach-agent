@@ -8,6 +8,7 @@ import { Logo } from "./Logo";
 const NAV = [
   { href: "/#how", label: "How it works" },
   { href: "/campaigns", label: "Campaigns" },
+  { href: "/connect", label: "Email account" },
 ];
 
 export function SiteHeader() {

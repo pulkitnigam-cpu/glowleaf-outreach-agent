@@ -45,18 +45,20 @@ export function stripQuoted(text: string): string {
 
 /** Route by Reply-To token → In-Reply-To/References → [INV-xxx] + sender among ACTIVE campaigns. */
 export async function routeInbound(e: InboundEmail): Promise<{ campaignId: string; inviteId: string; via: string } | null> {
-  const domain = env.inboundDomain.toLowerCase();
+  // 1. The tag in the address we told them to reply to: reply+<token>@inbound-domain (Resend)
+  //    or you+<token>@your-domain (Gmail). Tokens are 24 hex characters, so they can't be guessed.
   for (const t of e.to.map(addr)) {
-    const m = t.match(/^reply\+([a-z0-9]+)@(.+)$/i);
-    if (m && m[2] === domain) {
-      const [r] = await q<{ campaign_id: string; invite_id: string }>("select campaign_id, invite_id from invites where reply_token=$1", [m[1]]);
+    const m = t.match(/^[^@\s]*\+([a-f0-9]{24})@[^@\s]+$/i);
+    if (m) {
+      const [r] = await q<{ campaign_id: string; invite_id: string }>("select campaign_id, invite_id from invites where reply_token=$1", [m[1].toLowerCase()]);
       if (r) return { campaignId: r.campaign_id, inviteId: r.invite_id, via: "token" };
     }
   }
+  // 2. Threading headers, matched only against emails we sent to creators (never the manager's escalations).
   const ids = [e.inReplyTo, ...(e.references ?? [])].filter(Boolean) as string[];
   if (ids.length) {
     const [r] = await q<{ campaign_id: string; invite_id: string }>(
-      "select campaign_id, invite_id from messages where direction='out' and invite_id <> '' and message_id_header = any($1::text[]) order by created_at desc limit 1",
+      "select campaign_id, invite_id from messages where direction='out' and invite_id <> '' and email_type not in ('escalation','summary','upload_failed') and message_id_header = any($1::text[]) order by created_at desc limit 1",
       [ids],
     );
     if (r) return { campaignId: r.campaign_id, inviteId: r.invite_id, via: "headers" };

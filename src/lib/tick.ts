@@ -5,11 +5,13 @@ import { logEvent } from "./audit";
 import { releaseOutboxItem, sendEmail, type OutboxRow } from "./mailer";
 import { cancelPending, escalate, loadInviteForUpdate, pendingOutbox, sendCreatorEmail, snapshotOf } from "./engine";
 import { SUMMARY_SUBJECT, summaryLine } from "./templates";
+import { pollGmail } from "./gmail";
+import { handleInbound } from "./inbound";
 import { OPEN_STATES, isFinal, type CampaignRow } from "./types";
 
 const minutesSince = (t: string | Date | null, now: Date) => (t ? (now.getTime() - new Date(t).getTime()) / 60000 : 0);
 
-export interface TickReport { released: number; reminders: number; noResponse: number; cutoff: number; summaries: number }
+export interface TickReport { inbound: number; released: number; reminders: number; noResponse: number; cutoff: number; summaries: number; inboundError?: string }
 
 /** Release one queued email now (its veto window ended, or the manager pressed "Send now"). */
 export async function releaseOne(db: Db, outboxId: string, now: Date, actor: "system" | "manager" = "system") {
@@ -27,7 +29,16 @@ export async function releaseOne(db: Db, outboxId: string, now: Date, actor: "sy
 }
 
 export async function runTick(now = new Date()): Promise<TickReport> {
-  const report: TickReport = { released: 0, reminders: 0, noResponse: 0, cutoff: 0, summaries: 0 };
+  const report: TickReport = { inbound: 0, released: 0, reminders: 0, noResponse: 0, cutoff: 0, summaries: 0 };
+
+  // 0. Gmail: read new creator replies (there is no webhook for Gmail, so the timer polls the inbox).
+  if (env.emailProvider === "gmail" && !env.dryRun) {
+    try {
+      report.inbound = await pollGmail((e) => handleInbound(e));
+    } catch (e) {
+      report.inboundError = String(e).slice(0, 200); // e.g. not connected yet; timers still run
+    }
+  }
 
   // 1. Veto queue: send every creator email whose window has ended.
   const due = await q<{ id: string }>(

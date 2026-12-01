@@ -3,7 +3,7 @@ import { runTick } from "@/lib/tick";
 import { safeEqual } from "@/lib/session";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 async function handle(req: Request) {
   const secret = process.env.CRON_SECRET;

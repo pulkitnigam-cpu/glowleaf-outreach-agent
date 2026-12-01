@@ -7,6 +7,7 @@ import { Resend } from "resend";
 import type { Db } from "./db";
 import { env } from "./env";
 import { logEvent, type Actor } from "./audit";
+import { gmailReplyAddress, sendGmail } from "./gmail";
 import { creatorSubject, escalationSubject, SUMMARY_SUBJECT, UPLOAD_FAILED_SUBJECT } from "./templates";
 import { isFinal, type CampaignRow, type CreatorRow, type EmailType, type InviteRow } from "./types";
 
@@ -153,10 +154,27 @@ export async function gate(db: Db, s: SendSpec, releasing: string | null = null)
 let lastSendAt = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function transport(msg: {
-  to: string[]; subject: string; text: string; replyTo?: string; headers: Record<string, string>;
-}): Promise<string> {
-  if (env.dryRun) return `dry_${randomUUID()}`;
+async function transport(db: Db, msg: {
+  to: string[]; subject: string; text: string; replyTo?: string; headers: Record<string, string>; threadId?: string | null;
+}): Promise<{ id: string; messageIdHeader?: string | null; threadId?: string | null }> {
+  if (env.dryRun) return { id: `dry_${randomUUID()}` };
+  if (env.emailProvider === "gmail") {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await sleep(1000 * 2 ** attempt);
+      try {
+        const r = await sendGmail({
+          to: msg.to, subject: msg.subject, text: msg.text, replyTo: msg.replyTo,
+          inReplyTo: msg.headers["In-Reply-To"], references: msg.headers["References"], threadId: msg.threadId,
+        }, db);
+        return { id: `gmail:${r.id}`, messageIdHeader: r.messageIdHeader, threadId: r.threadId };
+      } catch (e) {
+        lastErr = e;
+        if (/isn't connected|refresh failed/.test(String(e))) break; // retrying won't help
+      }
+    }
+    throw new Error(`Gmail send failed: ${String(lastErr)}`);
+  }
   const resend = new Resend(env.resendApiKey);
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -169,7 +187,7 @@ async function transport(msg: {
         from: env.fromAddress, to: msg.to, subject: msg.subject, text: msg.text,
         replyTo: msg.replyTo, headers: msg.headers,
       });
-      if (data?.id) return data.id;
+      if (data?.id) return { id: data.id };
       lastErr = error;
     } catch (e) {
       lastErr = e;
@@ -179,6 +197,11 @@ async function transport(msg: {
 }
 
 export const replyAddress = (token: string) => `reply+${token}@${env.inboundDomain}`;
+
+/** Where a creator's reply should go: the Gmail account with a tag, or the Resend inbound address. */
+async function replyAddressFor(token: string, db: Db) {
+  return env.emailProvider === "gmail" && !env.dryRun ? gmailReplyAddress(token, db) : replyAddress(token);
+}
 
 /**
  * Send one email through the gate. Must be called inside the transaction that holds the invite lock.
@@ -231,17 +254,23 @@ async function deliver(db: Db, s: SendSpec, g: Awaited<ReturnType<typeof gate>>,
   const messageIdHeader = `<${randomUUID()}@${domain}>`;
   const headers: Record<string, string> = { "Message-ID": messageIdHeader };
   let replyTo: string | undefined;
-  if (g.invite && CREATOR_TYPES.has(s.type)) {
-    replyTo = replyAddress(g.invite.reply_token);
-    if (g.invite.last_thread_message_id) {
-      headers["In-Reply-To"] = g.invite.last_thread_message_id;
-      headers["References"] = g.invite.last_thread_message_id;
-    }
-  }
-
+  let threadId: string | null = null;
+  const creatorMail = Boolean(g.invite && CREATOR_TYPES.has(s.type));
   let providerId: string;
+  let sentMessageId = messageIdHeader;
   try {
-    providerId = await transport({ to: s.to, subject: s.subject, text: s.body, replyTo, headers });
+    if (creatorMail && g.invite) {
+      replyTo = await replyAddressFor(g.invite.reply_token, db);
+      threadId = (g.invite as { provider_thread_id?: string | null }).provider_thread_id ?? null;
+      if (g.invite.last_thread_message_id) {
+        headers["In-Reply-To"] = g.invite.last_thread_message_id;
+        headers["References"] = g.invite.last_thread_message_id;
+      }
+    }
+    const r = await transport(db, { to: s.to, subject: s.subject, text: s.body, replyTo, headers, threadId });
+    providerId = r.id;
+    if (r.messageIdHeader) sentMessageId = r.messageIdHeader;
+    if (r.threadId) threadId = r.threadId;
   } catch (e) {
     await logEvent(db, s.campaignId, s.inviteId, "email_failed", { ...where, error: String(e) }, actor);
     return { ok: false, failed: String(e) };
@@ -250,14 +279,14 @@ async function deliver(db: Db, s: SendSpec, g: Awaited<ReturnType<typeof gate>>,
   await db.query(
     `insert into messages (campaign_id, invite_id, direction, email_type, round, provider_message_id, message_id_header, to_addresses, subject, body, created_at)
      values ($1, $2, 'out', $3, $4, $5, $6, $7, $8, $9, $10)`,
-    [s.campaignId, s.inviteId ?? "", s.type, g.round, providerId, messageIdHeader, s.to, s.subject, s.body, now.toISOString()],
+    [s.campaignId, s.inviteId ?? "", s.type, g.round, providerId, sentMessageId, s.to, s.subject, s.body, now.toISOString()],
   );
-  if (g.invite && CREATOR_TYPES.has(s.type)) {
+  if (creatorMail) {
     await db.query(
-      "update invites set last_outbound_at=$3, last_thread_message_id=$4, updated_at=$3 where campaign_id=$1 and invite_id=$2",
-      [s.campaignId, s.inviteId, now.toISOString(), messageIdHeader],
+      "update invites set last_outbound_at=$3, last_thread_message_id=$4, provider_thread_id=coalesce($5, provider_thread_id), updated_at=$3 where campaign_id=$1 and invite_id=$2",
+      [s.campaignId, s.inviteId, now.toISOString(), sentMessageId, threadId],
     );
   }
   await logEvent(db, s.campaignId, s.inviteId, env.dryRun ? "email_out_dry_run" : "email_out", { ...where, round: g.round, providerId, body: s.body }, actor);
-  return { ok: true, providerId, messageIdHeader };
+  return { ok: true, providerId, messageIdHeader: sentMessageId };
 }

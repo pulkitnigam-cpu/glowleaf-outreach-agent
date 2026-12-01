@@ -117,3 +117,20 @@ create index if not exists outbox_invite_idx on outbox (campaign_id, invite_id, 
 
 -- Events written in one transaction keep their real order (now() is fixed per transaction).
 alter table events alter column created_at set default clock_timestamp();
+
+-- ---- Gmail (OAuth) as the email provider ----
+-- The connected Gmail account's refresh token. One row per provider.
+create table if not exists oauth_tokens (
+  provider text primary key,
+  email text not null,
+  refresh_token text not null,
+  scope text,
+  updated_at timestamptz not null default now()
+);
+-- Inbox messages already looked at by the poller, so each is processed once.
+create table if not exists gmail_seen (
+  id text primary key,
+  seen_at timestamptz not null default now()
+);
+-- Gmail thread of each invite, so all its emails stay in one conversation.
+alter table invites add column if not exists provider_thread_id text;

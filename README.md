@@ -19,6 +19,7 @@ UI: Tailwind v4, Motion (layout animations, springs, scroll-linked progress), Le
 | §3 inbound routing, dedupe, quoted-history strip | `src/lib/inbound.ts` |
 | §5 timers: reminder, no response, cutoff, summary | `src/lib/tick.ts` |
 | Upload → offers | `src/lib/campaign.ts` |
+| Gmail provider: OAuth connect, send, inbox polling | `src/lib/gmail.ts` |
 | §12 tests T1–T18, V1–V6, plus T19, A1 and H1–H12 | `scripts/test-cases.ts` |
 | Escalation framework (what goes to the manager) | `src/lib/escalation.ts` |
 | Labelled live escalation test | `scripts/test-escalation.ts` |
@@ -45,14 +46,30 @@ In DRY_RUN, emails are recorded (visible in each invite's drawer) instead of sen
 npm run test:cases               # T1–T18, V1–V6 + robustness checks, fixture classifications, in-memory Postgres
 npm run test:cases -- --live-llm # same, but real Gemini classifies each reply text (needs GEMINI_API_KEY in .env)
 npm run test:escalation          # 40 labelled replies: does Gemini + the engine escalate the right ones?
+npm run test:gmail               # the Gmail provider end to end against a simulated Google
 ```
 
 Fixture mode tests the deterministic engine, gate, timers and summary exactly. Live mode adds Gemini's reading of the actual reply text (T18 always forces a failure).
 
 ## Deploy
 
-1. **Resend domain (blocker for live sending).** Verify your own domain for sending. Without it Resend only delivers to the account owner's address.
+**Email provider.** `EMAIL_PROVIDER=gmail` sends and reads mail through a Gmail or Google Workspace account (for example a university address) over OAuth. `EMAIL_PROVIDER=resend` uses Resend and needs a domain you own.
+
+*Gmail (OAuth):*
+1. In Google Cloud Console, create a project and enable the **Gmail API**.
+2. Set up the **OAuth consent screen** (External), add the scopes `gmail.send` and `gmail.readonly`, then press **Publish app** (otherwise Google expires the sign-in after 7 days).
+3. Create an **OAuth client ID** of type *Web application* with the redirect URI `https://<your-app>/api/gmail/callback`.
+4. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GMAIL_SENDER` (the only address allowed to connect) and `EMAIL_PROVIDER=gmail`.
+5. Open `/connect`, click **Connect Gmail**, sign in as `GMAIL_SENDER` and allow both permissions.
+6. Replies are read by the timer, so set up the 1-minute timer (step 6 below), then set `DRY_RUN=false`.
+
+The agent only reads inbox emails whose subject contains "INV". Each creator email's Reply-To is `you+<token>@yourdomain`; Gmail delivers it to the same inbox and the token routes it to the right creator. `npm run test:gmail` runs the whole Gmail path against a simulated Google.
+
+*Resend:*
+1. **Resend domain.** Verify your own domain for sending. Without it Resend only delivers to the account owner's address.
 2. **Resend receiving.** Enable receiving on a domain or subdomain (this is `INBOUND_DOMAIN`). Add a webhook for `email.received` → `https://<your-app>/api/inbound` and copy its signing secret into `RESEND_WEBHOOK_SECRET`.
+
+*Then:*
 3. **Neon.** Create a project, put the pooled connection string in `DATABASE_URL`, run `npm run db:migrate`.
 4. **Gemini.** Create an API key → `GEMINI_API_KEY`. Set `GEMINI_MODEL` to the current Flash model.
 5. **Vercel.** Import the repo and add every variable from `.env.example`. Keep `DRY_RUN=true` until steps 1–2 are done, then set it to `false`.
@@ -61,7 +78,7 @@ Fixture mode tests the deterministic engine, gate, timers and summary exactly. L
    - **cron-job.org** (every minute, more punctual than Actions): call `https://<your-app>/api/tick?secret=<CRON_SECRET>`.
    - **Vercel Pro**: change the schedule in `vercel.json` to `* * * * *`.
 
-**Login.** Setting `UPLOAD_PASSWORD` puts the upload page, campaign pages, `/api/upload`, `/api/simulate` and `/api/campaigns` behind a password. Leaving it empty makes them open to anyone, which is how the demo deployment runs. With `DRY_RUN=false`, an open site would let anyone send emails, so set a password before going live. `/api/tick` always needs `CRON_SECRET`.
+**Login.** There is no login by default: every page is open, in dry run and live, so anyone (for example a judge) can use the whole app. Setting `UPLOAD_PASSWORD` would put the upload page and dashboard behind a password. Note that an open live site lets anyone upload a roster and send email from the connected account. `/api/tick` always needs `CRON_SECRET`; only the scheduler calls it.
 
 **Classifier provider.** Set `GEMINI_API_KEY` to call the Gemini API directly. Alternatively, set `OPENROUTER_API_KEY` (and optionally `OPENROUTER_MODEL`, default `google/gemini-3.7-flash`) to call Gemini through OpenRouter, restricted to Google-run providers. OpenRouter wins if both are set.
 
