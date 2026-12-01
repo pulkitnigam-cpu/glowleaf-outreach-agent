@@ -134,3 +134,9 @@ create table if not exists gmail_seen (
 );
 -- Gmail thread of each invite, so all its emails stay in one conversation.
 alter table invites add column if not exists provider_thread_id text;
+
+-- Throttle for the backup timer (the dashboard triggers the timer at most once a minute).
+create table if not exists app_state (
+  key text primary key,
+  at timestamptz not null
+);
