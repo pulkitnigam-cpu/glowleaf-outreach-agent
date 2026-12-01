@@ -57,7 +57,7 @@ export interface Classification {
   intent: "accept" | "decline" | "fee_request" | "question" | "unclear";
   fee_inr: number | null;
   commits: boolean;
-  special_requests: { type: "exclusivity" | "ad_reuse" | "other"; text: string; covered_by_brief: boolean }[];
+  special_requests: { type: "exclusivity" | "ad_reuse" | "other"; category?: string; text: string; covered_by_brief: boolean }[];
   opt_out: boolean;
   auto_reply: boolean;
   answer: string | null;

@@ -8,7 +8,8 @@
     "start": "next start",
     "db:migrate": "tsx scripts/migrate.ts",
     "test:cases": "tsx scripts/test-cases.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:escalation": "tsx scripts/test-escalation.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",

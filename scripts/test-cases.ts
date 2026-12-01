@@ -10,6 +10,7 @@ process.env.DATABASE_URL = "pglite://memory";
 process.env.REMINDER_AFTER_MIN = "30";
 process.env.NO_RESPONSE_AFTER_MIN = "30";
 process.env.HARD_CUTOFF_MIN = "110";
+process.env.VETO_MIN = "0"; // production default: fully automatic
 process.env.INBOUND_DOMAIN = "inbound.test";
 process.env.FROM_ADDRESS = "Glowleaf Collabs <collabs@glowleaf.test>";
 
@@ -120,6 +121,14 @@ const CASES: Case[] = [
         special_requests: [{ type: "ad_reuse", text: "use reel in ads", covered_by_brief: true }] }) },
       { min: 15, text: "Cool, I'm in.", c: cls({ intent: "accept" }) }],
     expect: { state: "CONFIRMED", fee: 10000 } },
+  { id: "T19", title: "Asks who owns the content / IP (not in brief)", replies: [{ min: 7, text: "Before I say yes, who owns the IP on the content? I'd want to keep full rights.",
+    c: cls({ intent: "question", special_requests: [{ type: "other", text: "content IP ownership: creator wants to keep full rights", covered_by_brief: false }] }) }],
+    expect: { state: "ESCALATED", fee: null },
+    check: async (x) => {
+      const [m] = await q<{ body: string }>("select body from messages where campaign_id=$1 and invite_id=$2 and email_type='escalation'", [x.campaignId, x.inviteId]);
+      const held = await q("select 1 from messages where campaign_id=$1 and invite_id=$2 and email_type='holding'", [x.campaignId, x.inviteId]);
+      return !m ? "no escalation" : !m.body.includes("IP") ? "question not quoted" : held.length !== 1 ? "no holding note to creator" : null;
+    } },
   { id: "T18", title: "Gemini failure simulated", replies: [{ min: 7, text: "Yes please, 12k works", c: "FAIL" }], expect: { state: "ESCALATED", fee: null } },
 ];
 // T14 ends COUNTERED after the reply; with no further reply it goes REMINDED → NO_RESPONSE by the end.
@@ -210,6 +219,10 @@ async function runT() {
   const badSubjects = await q<{ subject: string }>(`select subject from messages where direction='out' and not (subject ~ '^\\[INV-[A-Za-z0-9_-]+\\] ' or subject ~ '^ESCALATION \\[INV-' or subject in ('Creator outreach summary','Roster upload failed'))`);
   if (badSubjects.length) sp.push(`disallowed subjects: ${badSubjects.map((b) => b.subject).join(", ")}`);
   record("SUM", "One summary, one line per invite, file order, within 2 h", sp);
+  const firstOffer = await q<{ created_at: string }>("select created_at from messages where campaign_id=$1 and email_type='offer' order by created_at limit 1", [campaignId]);
+  const queuedAny = await q("select 1 from outbox where campaign_id=$1", [campaignId]);
+  record("A1", "Fully automatic: emails go out at once, nothing waits in a queue",
+    firstOffer[0] && new Date(firstOffer[0].created_at).getTime() === T0.getTime() && queuedAny.length === 0 ? [] : ["offers were held back"]);
   const blocked = await q<{ payload: { rule: string; type: string } }>("select payload from events where kind='email_blocked' and campaign_id=$1", [campaignId]);
   record("GATE", "No email blocked by the send gate in a normal run", blocked.length ? blocked.map((b) => `${b.payload.type}: ${b.payload.rule}`) : []);
 
@@ -257,6 +270,7 @@ async function runV() {
 
 /** Human-in-the-loop: veto queue, manager edits/cancels/send-now, overrides, 0.85 confirm rule, audit actor. */
 async function runH() {
+  process.env.VETO_MIN = "5"; // the optional manager hold, switched on for these tests only
   const B = 300; // this campaign starts 300 minutes after the main one, which is DONE by then
   const tv = (m: number) => at(B + m);
   const ids = ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8"];

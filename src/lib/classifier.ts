@@ -1,8 +1,9 @@
 // Gemini classifier (spec §8). Receives the reply and brief only — never any fee limits.
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { z } from "zod";
 import { env } from "./env";
 import type { Classification } from "./types";
+import { CATEGORY_IDS, frameworkForPrompt } from "./escalation";
 
 export interface ClassifierInput {
   campaign: string;
@@ -26,12 +27,15 @@ Rules:
   Vague replies ("sounds good, let me check", "maybe") are "unclear".
 - fee_inr: integer in rupees if a fee is named ("12k" = 12000; for a range use the lowest), else null.
 - commits: true only if they clearly commit to doing it at fee_inr ("I'll do it for 12k"); false for asks ("can you do 12k?").
-- special_requests: anything they ask for beyond fee and the brief (exclusivity, ad/content reuse, travel,
-  free product, extra/changed deliverables...). covered_by_brief = true only if the deliverables text explicitly covers it.
+- special_requests: one entry per escalation topic in the reply (see the framework below), each with
+  category, a short text in their words, and covered_by_brief. type is "exclusivity" for exclusivity,
+  "ad_reuse" for reusing content in ads, otherwise "other".
 - opt_out: true if they ask not to be emailed again / unsubscribe.
 - auto_reply: true for out-of-office or automatic replies.
 - answer: if intent is "question" and the answer is in the campaign/deliverables/deadline above, a one-sentence answer; else null.
-- confidence: 0–1.`;
+- confidence: 0–1.
+
+${frameworkForPrompt()}`;
 
 export const ClassificationSchema = z.object({
   intent: z.enum(["accept", "decline", "fee_request", "question", "unclear"]),
@@ -39,6 +43,7 @@ export const ClassificationSchema = z.object({
   commits: z.boolean(),
   special_requests: z.array(z.object({
     type: z.enum(["exclusivity", "ad_reuse", "other"]),
+    category: z.enum(CATEGORY_IDS).optional(),
     text: z.string(),
     covered_by_brief: z.boolean(),
   })),
@@ -60,10 +65,11 @@ const RESPONSE_SCHEMA = {
         type: Type.OBJECT,
         properties: {
           type: { type: Type.STRING, enum: ["exclusivity", "ad_reuse", "other"] },
+          category: { type: Type.STRING, enum: [...CATEGORY_IDS] },
           text: { type: Type.STRING },
           covered_by_brief: { type: Type.BOOLEAN },
         },
-        required: ["type", "text", "covered_by_brief"],
+        required: ["type", "category", "text", "covered_by_brief"],
       },
     },
     opt_out: { type: Type.BOOLEAN },
@@ -78,6 +84,9 @@ const RESPONSE_SCHEMA = {
 export const wrapReply = (text: string) => `<reply>${text.replace(/<\/?reply>/gi, "")}</reply>`;
 
 export class ClassifierError extends Error {}
+
+/** Per-call limit. Two attempts plus the pause stay well inside Vercel's 60-second function limit. */
+const CALL_TIMEOUT_MS = 20000;
 
 /** Same schema in plain JSON Schema form, for OpenRouter structured outputs (strict mode). */
 const JSON_SCHEMA = {
@@ -94,10 +103,11 @@ const JSON_SCHEMA = {
         additionalProperties: false,
         properties: {
           type: { type: "string", enum: ["exclusivity", "ad_reuse", "other"] },
+          category: { type: "string", enum: [...CATEGORY_IDS] },
           text: { type: "string" },
           covered_by_brief: { type: "boolean" },
         },
-        required: ["type", "text", "covered_by_brief"],
+        required: ["type", "category", "text", "covered_by_brief"],
       },
     },
     opt_out: { type: "boolean" },
@@ -116,6 +126,7 @@ async function callOpenRouter(input: ClassifierInput): Promise<Classification> {
     body: JSON.stringify({
       model: env.openRouterModel,
       temperature: 0,
+      reasoning: { effort: "low" },
       messages: [
         { role: "system", content: SYSTEM_PROMPT(input) },
         { role: "user", content: wrapReply(input.creatorText) },
@@ -123,7 +134,7 @@ async function callOpenRouter(input: ClassifierInput): Promise<Classification> {
       response_format: { type: "json_schema", json_schema: { name: "creator_reply", strict: true, schema: JSON_SCHEMA } },
       provider: { only: ["google-vertex", "google-ai-studio"], allow_fallbacks: false },
     }),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
   const j = (await res.json().catch(() => null)) as { error?: { code: number; message: string }; choices?: { message: { content: string } }[] } | null;
   if (!res.ok || !j || j.error) throw new ClassifierError(`OpenRouter ${res.status}: ${j?.error?.message ?? "no body"}`);
@@ -132,7 +143,9 @@ async function callOpenRouter(input: ClassifierInput): Promise<Classification> {
 }
 
 async function callGemini(input: ClassifierInput): Promise<Classification> {
-  const ai = new GoogleGenAI({ apiKey: env.geminiApiKey });
+  // Classification needs no long reasoning: minimal thinking keeps each call to a few seconds,
+  // and a hard timeout means a slow call fails fast (retry once, then escalate) instead of stalling the webhook.
+  const ai = new GoogleGenAI({ apiKey: env.geminiApiKey, httpOptions: { timeout: CALL_TIMEOUT_MS } });
   const res = await ai.models.generateContent({
     model: env.geminiModel,
     contents: [{ role: "user", parts: [{ text: wrapReply(input.creatorText) }] }],
@@ -141,6 +154,8 @@ async function callGemini(input: ClassifierInput): Promise<Classification> {
       responseMimeType: "application/json",
       responseSchema: RESPONSE_SCHEMA,
       temperature: 0,
+      ...(/gemini-[3-9]/.test(env.geminiModel) ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+        : /gemini-2\.5-flash/.test(env.geminiModel) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
     },
   });
   return ClassificationSchema.parse(JSON.parse(res.text ?? "")) as Classification;

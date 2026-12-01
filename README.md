@@ -19,7 +19,9 @@ UI: Tailwind v4, Motion (layout animations, springs, scroll-linked progress), Le
 | §3 inbound routing, dedupe, quoted-history strip | `src/lib/inbound.ts` |
 | §5 timers: reminder, no response, cutoff, summary | `src/lib/tick.ts` |
 | Upload → offers | `src/lib/campaign.ts` |
-| §12 tests T1–T18, V1–V6, plus H1–H12 (veto queue, overrides) | `scripts/test-cases.ts` |
+| §12 tests T1–T18, V1–V6, plus T19, A1 and H1–H12 | `scripts/test-cases.ts` |
+| Escalation framework (what goes to the manager) | `src/lib/escalation.ts` |
+| Labelled live escalation test | `scripts/test-escalation.ts` |
 | Manager actions: edit, cancel, send now, override | `src/lib/manager.ts` |
 
 Routes: `/` landing · `/login` · `/upload` · `/campaigns` · `/campaigns/[id]` (live dashboard, thread + audit log per invite, dry-run reply simulator) · `POST /api/upload` · `POST /api/inbound` (Resend webhook) · `GET|POST /api/tick` (cron) · `POST /api/simulate` (DRY_RUN only).
@@ -42,6 +44,7 @@ In DRY_RUN, emails are recorded (visible in each invite's drawer) instead of sen
 ```bash
 npm run test:cases               # T1–T18, V1–V6 + robustness checks, fixture classifications, in-memory Postgres
 npm run test:cases -- --live-llm # same, but real Gemini classifies each reply text (needs GEMINI_API_KEY in .env)
+npm run test:escalation          # 40 labelled replies: does Gemini + the engine escalate the right ones?
 ```
 
 Fixture mode tests the deterministic engine, gate, timers and summary exactly. Live mode adds Gemini's reading of the actual reply text (T18 always forces a failure).
@@ -70,9 +73,40 @@ Fixture mode tests the deterministic engine, gate, timers and summary exactly. L
 - **Concurrency.** Every invite change runs in a transaction with `SELECT … FOR UPDATE`. Inbound is deduped on the provider message ID; if several replies queue up, only the latest is acted on.
 - **Audit.** Every inbound email, classifier output, decision (with rule ID) and outbound or blocked email is in `events`, and visible in each invite's **Audit log** tab.
 
-## Human in the loop
+## Fully automatic, with escalations
 
-**Veto queue.** Every creator email waits `VETO_MIN` minutes (default 5) in the `outbox` table before it is sent. The send gate runs when it is queued and again when it is released, because the invite may have changed in between. Emails to the manager (escalation, summary, upload failed) are sent at once. From the dashboard the manager can:
+By default (`VETO_MIN=0`) the agent sends every email itself, the moment it decides. The manager hears about two things only: an **ESCALATION** email when a creator raises something she must decide, and the **summary**.
+
+### What escalates and what is handled automatically
+
+The framework lives in [`src/lib/escalation.ts`](src/lib/escalation.ts) and is written into the Gemini prompt. Gemini lists every escalation topic in a reply as a special request with a category. Code (rule R6) escalates any special request the brief doesn't explicitly cover: the manager gets an ESCALATION email with the creator's words quoted, the creator gets a holding note, and nothing is agreed or refused.
+
+**Escalate to the manager** (questions, conditions or demands, unless the brief covers that exact point):
+
+| Category | Examples |
+|---|---|
+| Content rights and IP | who owns the content, usage or licence period, reuse in ads, whitelisting, raw files |
+| Exclusivity | only brand in a category, non-compete |
+| Payment terms | advance or upfront, payment timeline, GST or invoicing, payment method (not the fee itself) |
+| Changes to the deliverables | more or different posts, another platform, giveaways, combining brands |
+| Changes to the deadline | extensions, a different posting date (not asking what the deadline is) |
+| Extras and costs | free product beyond the brief, travel, shoot or production costs |
+| Contract and legal | contract, NDA, cancellation or kill fee, liability, ad-disclosure questions |
+| Product safety and claims | allergies, sensitive skin, ingredients, medical claims |
+| Complaints and reputation | complaints about Glowleaf, threats of a public call-out or legal action |
+| Agent or third party | "talk to my manager", an agency negotiating, a different contact |
+| Long-term or bundled deal | ambassador programmes, retainers, several campaigns together |
+| Personal or sensitive | emergencies, safety, requests for personal data |
+
+**Handled automatically:** a yes or no; any fee ask, commitment, range or argument (code applies the limits); questions the brief answers; vague replies (one clarification); declines, opt-outs, out-of-office; thanks and small talk.
+
+**Anything else (the fallback test):** escalate if agreeing *or* refusing would commit Glowleaf beyond the fee and the brief, involve money other than the fee, carry legal, safety or reputational risk, or need information or authority an email assistant doesn't have. When unsure, escalate.
+
+`npm run test:escalation` runs 40 labelled replies (every category, unlisted cases, and automatic controls) through live Gemini and the decision engine. Current result: 40/40.
+
+## Optional human hold
+
+**Veto queue.** Set `VETO_MIN` above 0 and every creator email waits that many minutes in the `outbox` table before it is sent. The send gate runs when it is queued and again when it is released, because the invite may have changed in between. Emails to the manager (escalation, summary, upload failed) are sent at once. From the dashboard the manager can:
 - **Edit** the wording. Every ₹ amount must still equal the approved figure, so an edit can never change a fee.
 - **Cancel** it. Counter, clarification and "please confirm" emails are undone (state and step flags restored). A cancelled reminder still counts as the one reminder. Answers and holding notes change nothing else. Cancelling an offer, confirmation, decline or close moves the invite to ESCALATED for her to decide.
 - **Send now**, skipping the wait.

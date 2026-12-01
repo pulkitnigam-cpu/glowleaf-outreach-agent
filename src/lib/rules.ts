@@ -1,5 +1,6 @@
 // Pure decision rules (spec §5, R3–R15). No I/O — shared by the server engine and the landing-page demo.
 import { moneyAmounts } from "./money";
+import { categoryLabel } from "./escalation";
 import type { Classification, CreatorEmailType, CreatorRow, InviteRow, InviteState } from "./types";
 
 export type RuleId = "R1" | "R2" | "R3" | "R4" | "R5" | "R6" | "R7" | "R8" | "R9" | "R10" | "R11" | "R12" | "R13" | "R14" | "R15";
@@ -36,7 +37,7 @@ export function decide(inv: InviteRow, cr: CreatorRow, c: Classification | null,
   if (outside.length) {
     return {
       rule: "R6", state: "ESCALATED",
-      set: { escalation_reason: outside.map((r) => `${r.type}: ${r.text}`).join("; ") },
+      set: { escalation_reason: outside.map((r) => `${categoryLabel(r.category ?? r.type)}: ${r.text}`).join("; ") },
       escalate: { quoted: quoteForManager(replyText), holding: true },
     };
   }

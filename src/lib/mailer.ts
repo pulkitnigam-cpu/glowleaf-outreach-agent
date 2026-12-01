@@ -182,7 +182,8 @@ export const replyAddress = (token: string) => `reply+${token}@${env.inboundDoma
 
 /**
  * Send one email through the gate. Must be called inside the transaction that holds the invite lock.
- * Creator emails are queued in the outbox for VETO_MIN minutes; manager emails go immediately.
+ * Fully automatic by default (VETO_MIN=0): every email goes out at once. With VETO_MIN > 0, creator emails
+ * wait in the outbox that long so a manager can edit or stop them; manager emails always go immediately.
  */
 export async function sendEmail(db: Db, s: SendSpec, now: Date = new Date(), actor: Actor = "system"): Promise<SendResult> {
   const g = await gate(db, s);
@@ -191,7 +192,7 @@ export async function sendEmail(db: Db, s: SendSpec, now: Date = new Date(), act
     await logEvent(db, s.campaignId, s.inviteId, "email_blocked", { ...where, rule: g.block, body: s.body }, actor);
     return { ok: false, blocked: g.block };
   }
-  if (CREATOR_TYPES.has(s.type) && s.inviteId) {
+  if (CREATOR_TYPES.has(s.type) && s.inviteId && env.vetoMin > 0) {
     const sendAfter = new Date(now.getTime() + env.vetoMin * 60000);
     const [row] = await db.query<{ id: string }>(
       `insert into outbox (campaign_id, invite_id, email_type, to_addresses, subject, body, send_after, snapshot, created_at)
